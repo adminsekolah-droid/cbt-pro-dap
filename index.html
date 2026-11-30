@@ -5588,5 +5588,125 @@
   };
 })();
 </script>
+<!-- =====================================================================
+     MODUL PEMISAH HAK AKSES ROLE: ADMINISTRATOR CBT VS GURU (1 PINTU LOGIN)
+     - ADMIN : Akses penuh seluruh fitur CBT Pro
+     - GURU  : Hanya akses Manajemen Soal (Bank Soal, Editor & Daftar Soal,
+               Impor Soal Word .docx) & Pelaksanaan & Evaluasi (Laporan
+               Hasil Ujian, Analisis Butir Soal)
+     Tempelkan tepat sebelum tag </body> pada index.html
+     ===================================================================== -->
+<script>
+(function initRoleSeparationAdminVsGuru() {
+  // Daftar view (data-view) yang diizinkan khusus untuk role GURU
+  const GURU_ALLOWED_VIEWS = new Set([
+    'view-banks',
+    'view-questions',
+    'view-import-word',
+    'view-results',
+    'view-analysis'
+  ]);
+
+  function isGuruRole() {
+    return STATE && STATE.session && String(STATE.session.Role || '').toUpperCase() === 'GURU';
+  }
+
+  function applyRoleAccessControl() {
+    if (!STATE || !STATE.session) return;
+
+    const role = String(STATE.session.Role || '').toUpperCase();
+    if (role !== 'ADMIN' && role !== 'GURU') return;
+
+    const isGuru = role === 'GURU';
+
+    // 1. Sesuaikan label peran pada sidebar agar jelas (Administrator CBT vs Guru)
+    const roleBadgeEl = document.getElementById('sidebarUserRole');
+    if (roleBadgeEl) {
+      roleBadgeEl.textContent = isGuru ? 'GURU MAPEL' : 'ADMINISTRATOR CBT';
+    }
+
+    // 2. Atur visibilitas item navigasi sidebar (.nav-item)
+    const navItems = document.querySelectorAll('#teacherAppView .nav-item[data-view]');
+    navItems.forEach((btn) => {
+      const targetView = btn.getAttribute('data-view');
+      if (isGuru) {
+        if (GURU_ALLOWED_VIEWS.has(targetView)) {
+          btn.style.removeProperty('display');
+        } else {
+          btn.style.setProperty('display', 'none', 'important');
+        }
+      } else {
+        // Administrator CBT: tampilkan semua menu
+        btn.style.removeProperty('display');
+      }
+    });
+
+    // 3. Sembunyikan header kategori sidebar (.nav-section-title) yang kosong pada akun GURU
+    const sectionTitles = document.querySelectorAll('#teacherAppView .nav-section-title');
+    sectionTitles.forEach((titleEl) => {
+      if (!isGuru) {
+        titleEl.style.removeProperty('display');
+        return;
+      }
+
+      let nextEl = titleEl.nextElementSibling;
+      let hasVisibleItem = false;
+      while (nextEl && !nextEl.classList.contains('nav-section-title')) {
+        if (nextEl.classList.contains('nav-item') && nextEl.style.display !== 'none') {
+          hasVisibleItem = true;
+          break;
+        }
+        nextEl = nextEl.nextElementSibling;
+      }
+
+      if (hasVisibleItem) {
+        titleEl.style.removeProperty('display');
+      } else {
+        titleEl.style.setProperty('display', 'none', 'important');
+      }
+    });
+  }
+
+  // Bungkus fungsi routeAfterLogin agar menerapkan filter role & mengarahkan Guru ke Bank Soal
+  const origRouteAfterLogin = window.routeAfterLogin;
+  if (typeof origRouteAfterLogin === 'function') {
+    window.routeAfterLogin = function () {
+      origRouteAfterLogin.apply(this, arguments);
+      applyRoleAccessControl();
+
+      if (isGuruRole() && typeof navigateTeacherView === 'function') {
+        navigateTeacherView('view-banks');
+      }
+    };
+  }
+
+  // Bungkus fungsi navigateTeacherView agar Guru tidak bisa membuka view terlarang via script/konsol
+  const origNavigateTeacherView = window.navigateTeacherView;
+  if (typeof origNavigateTeacherView === 'function') {
+    window.navigateTeacherView = function (viewId) {
+      if (isGuruRole() && !GURU_ALLOWED_VIEWS.has(viewId)) {
+        if (typeof showToast === 'function') {
+          showToast('Akses ditolak: Fitur ini hanya dapat diakses oleh Administrator CBT.', 'error');
+        }
+        return origNavigateTeacherView.call(this, 'view-banks');
+      }
+      return origNavigateTeacherView.apply(this, arguments);
+    };
+  }
+
+  // Jalankan pengecekan ulang saat DOM selesai dimuat (untuk sesi auto-login/reload halaman)
+  window.addEventListener('DOMContentLoaded', () => {
+    setTimeout(() => {
+      applyRoleAccessControl();
+      if (isGuruRole()) {
+        const activeView = document.querySelector('#teacherAppView .content-view:not(.hidden)');
+        if (activeView && !GURU_ALLOWED_VIEWS.has(activeView.id) && typeof navigateTeacherView === 'function') {
+          navigateTeacherView('view-banks');
+        }
+      }
+    }, 150);
+  });
+})();
+</script>
 </body>
 </html>
