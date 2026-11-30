@@ -5704,5 +5704,243 @@
   };
 })();
 </script>
+  <!-- =====================================================================
+     PATCH PERBAIKAN (NON-DESTRUCTIVE):
+     STABILISASI PENARIKAN SOAL GOOGLE FORM (MULTI-PROXY + FALLBACK MANUAL)
+     ===================================================================== -->
+<script>
+(function patchGoogleFormFetcher() {
+  window.addEventListener('DOMContentLoaded', () => {
+    // Tingkatkan fungsi fetchAndParseGoogleForm dengan multi-proxy & dukungan forms.gle
+    window.fetchAndParseGoogleForm = async function() {
+      const rawUrl = (document.getElementById('gfUrlInput')?.value || '').trim();
+      if (!rawUrl || (!rawUrl.includes('docs.google.com/forms') && !rawUrl.includes('forms.gle'))) {
+        showToast('Masukkan tautan Google Form yang valid (docs.google.com/forms/... atau forms.gle/...).', 'warning');
+        return;
+      }
+
+      const viewUrl = rawUrl.includes('docs.google.com/forms')
+        ? rawUrl.replace(/\/edit(\?.*)?$/, '/viewform')
+        : rawUrl;
+
+      showLoading('Menghubungkan ke Google Form (mencoba jalur proxy)...');
+
+      const proxies = [
+        async (u) => {
+          const r = await fetch('https://corsproxy.io/?' + encodeURIComponent(u));
+          if (!r.ok) throw new Error('corsproxy gagal');
+          return await r.text();
+        },
+        async (u) => {
+          const r = await fetch('https://api.allorigins.win/raw?url=' + encodeURIComponent(u));
+          if (!r.ok) throw new Error('allorigins raw gagal');
+          return await r.text();
+        },
+        async (u) => {
+          const r = await fetch('https://api.codetabs.com/v1/proxy?quest=' + encodeURIComponent(u));
+          if (!r.ok) throw new Error('codetabs gagal');
+          return await r.text();
+        }
+      ];
+
+      let htmlText = '';
+      for (const tryProxy of proxies) {
+        try {
+          const txt = await tryProxy(viewUrl);
+          if (txt && txt.includes('FB_PUBLIC_LOAD_DATA_')) {
+            htmlText = txt;
+            break;
+          }
+        } catch (e) {
+          // Lanjut ke proxy berikutnya
+        }
+      }
+
+      hideLoading();
+
+      if (!htmlText || !htmlText.includes('FB_PUBLIC_LOAD_DATA_')) {
+        showManualHtmlFallbackBox(viewUrl);
+        showToast('Akses otomatis dibatasi oleh server Google/Proxy. Gunakan opsi Tempel Kode Sumber Halaman di bawah.', 'warning');
+        return;
+      }
+
+      parseGoogleFormHtmlPayload(htmlText);
+    };
+  });
+
+  function showManualHtmlFallbackBox(viewUrl) {
+    let fallbackBox = document.getElementById('gfManualFallbackBox');
+    const urlGroup = document.getElementById('gfUrlInput')?.closest('.form-group');
+    if (!urlGroup) return;
+
+    if (!fallbackBox) {
+      fallbackBox = document.createElement('div');
+      fallbackBox.id = 'gfManualFallbackBox';
+      fallbackBox.style.cssText = 'margin-top:12px; padding:12px; background:#fffbeb; border:1px solid #fcd34d; border-radius:8px; font-size:12.5px;';
+      urlGroup.appendChild(fallbackBox);
+    }
+
+    fallbackBox.innerHTML = `
+      <div style="font-weight:700; color:#92400e; margin-bottom:6px;">
+        <i class="fa-solid fa-shield-halved"></i> Jalur Alternatif (Anti-Blokir CORS Google Form):
+      </div>
+      <ol style="padding-left:18px; margin-bottom:8px; color:#78350f; line-height:1.5;">
+        <li>Buka link Google Form Anda di tab baru: <a href="${escapeHtml(viewUrl)}" target="_blank" style="color:#1d4ed8; font-weight:700;">Buka Form</a></li>
+        <li>Tekan <strong>Ctrl + U</strong> (lihat kode sumber halaman), lalu tekan <strong>Ctrl + A</strong> dan <strong>Ctrl + C</strong>.</li>
+        <li>Tempel (<strong>Ctrl + V</strong>) ke kotak di bawah ini lalu klik <strong>Proses Kode Form</strong>:</li>
+      </ol>
+      <textarea id="gfRawHtmlPasteInput" class="form-control" rows="3" placeholder="Tempel kode sumber halaman Google Form (Ctrl+V) di sini..."></textarea>
+      <button type="button" class="btn btn-warning btn-sm" style="margin-top:8px;" onclick="processPastedGoogleFormHtml()">
+        <i class="fa-solid fa-bolt"></i> Proses Kode Form
+      </button>
+    `;
+  }
+
+  window.processPastedGoogleFormHtml = function() {
+    const pasted = (document.getElementById('gfRawHtmlPasteInput')?.value || '').trim();
+    if (!pasted || !pasted.includes('FB_PUBLIC_LOAD_DATA_')) {
+      showToast('Kode yang ditempel tidak valid. Pastikan Anda menyalin seluruh kode halaman (Ctrl+U -> Ctrl+A -> Ctrl+C) dari halaman viewform.', 'error');
+      return;
+    }
+    parseGoogleFormHtmlPayload(pasted);
+  };
+
+  function parseGoogleFormHtmlPayload(htmlText) {
+    try {
+      const match = htmlText.match(/var\s+FB_PUBLIC_LOAD_DATA_\s*=\s*(\[[\s\S]*?\]);\s*<\/script>/);
+      if (!match || !match[1]) {
+        throw new Error('Data soal tidak terbaca. Pastikan Google Form tidak terkunci akun organisasi.');
+      }
+
+      const fbData = JSON.parse(match[1]);
+      const formTitle = (fbData[1] && fbData[1][8]) ? fbData[1][8] : 'Google Form';
+      const rawItems = (fbData[1] && Array.isArray(fbData[1][1])) ? fbData[1][1] : [];
+      const defaultWeight = parseFloat(document.getElementById('gfDefaultWeight')?.value) || 2;
+
+      const parsed = [];
+      rawItems.forEach((item) => {
+        if (!Array.isArray(item) || item.length < 5) return;
+        const qTitle = item[1] || '';
+        const qDesc = item[2] || '';
+        const qTypeCode = item[3];
+        const subItems = item[4];
+
+        if (!Array.isArray(subItems) || subItems.length === 0) return;
+
+        let qImgUrl = '';
+        if (Array.isArray(item[6]) && item[6][0]) qImgUrl = item[6][0];
+
+        const fullQuestionText = qDesc ? `${qTitle}\n${qDesc}` : qTitle;
+        const firstSub = subItems[0];
+        const rawChoices = Array.isArray(firstSub[1]) ? firstSub[1] : [];
+
+        if (qTypeCode === 2 || qTypeCode === 3) {
+          const opts = rawChoices.map((ch, i) => ({
+            OptionLabel: String.fromCharCode(65 + i),
+            OptionText: String(ch[0] || ''),
+            OptionImageURL: (Array.isArray(ch[5]) && ch[5][0]) ? ch[5][0] : '',
+            PairText: '',
+            IsCorrect: i === 0
+          }));
+          if (opts.length >= 2) {
+            parsed.push({
+              QuestionType: 'PG',
+              QuestionText: fullQuestionText,
+              QuestionImageURL: qImgUrl,
+              Weight: defaultWeight,
+              Difficulty: 'Sedang',
+              ScoringMode: 'PARTIAL',
+              Options: opts
+            });
+          }
+        } else if (qTypeCode === 4) {
+          const opts = rawChoices.map((ch, i) => ({
+            OptionLabel: String.fromCharCode(65 + i),
+            OptionText: String(ch[0] || ''),
+            OptionImageURL: (Array.isArray(ch[5]) && ch[5][0]) ? ch[5][0] : '',
+            PairText: '',
+            IsCorrect: i === 0
+          }));
+          if (opts.length >= 2) {
+            parsed.push({
+              QuestionType: 'PGK',
+              QuestionText: fullQuestionText,
+              QuestionImageURL: qImgUrl,
+              Weight: defaultWeight,
+              Difficulty: 'Sedang',
+              ScoringMode: 'PARTIAL',
+              Options: opts
+            });
+          }
+        } else if (qTypeCode === 7 && subItems.length >= 1) {
+          const cols = rawChoices.map(c => String(c[0] || '').trim());
+          const isBS = cols.length === 2 && cols.some(c => /^benar$/i.test(c)) && cols.some(c => /^salah$/i.test(c));
+          const opts = subItems.map((rowSub, i) => ({
+            OptionLabel: String(i + 1),
+            OptionText: Array.isArray(rowSub[3]) ? String(rowSub[3][0] || '') : `Pernyataan ${i + 1}`,
+            OptionImageURL: '',
+            PairText: isBS ? 'BENAR' : (cols[0] || ''),
+            IsCorrect: true
+          }));
+          parsed.push({
+            QuestionType: isBS ? 'BENAR_SALAH' : 'MENJODOHKAN',
+            QuestionText: fullQuestionText,
+            QuestionImageURL: qImgUrl,
+            Weight: defaultWeight,
+            Difficulty: 'Sedang',
+            ScoringMode: 'PARTIAL',
+            Options: opts
+          });
+        } else if (qTypeCode === 0 || qTypeCode === 1) {
+          parsed.push({
+            QuestionType: 'ESSAY',
+            QuestionText: fullQuestionText,
+            QuestionImageURL: qImgUrl,
+            Weight: defaultWeight,
+            Difficulty: 'Sedang',
+            ScoringMode: 'PARTIAL',
+            Options: []
+          });
+        }
+      });
+
+      if (parsed.length === 0) {
+        showToast('Tidak ada butir soal yang kompatibel ditemukan di Google Form ini.', 'warning');
+        return;
+      }
+
+      window._parsedGoogleFormQuestions = parsed;
+      document.getElementById('gfPreviewTitle').textContent = 'Form: ' + formTitle;
+      document.getElementById('gfPreviewCount').textContent = parsed.length + ' Soal Siap Diimpor';
+      document.getElementById('gfPreviewContainer').classList.remove('hidden');
+      document.getElementById('btnSaveGformQuestions').classList.remove('hidden');
+
+      // Render daftar preview
+      const container = document.getElementById('gfQuestionsList');
+      container.innerHTML = parsed.map((q, idx) => `
+        <div style="background:#fff; border:1px solid var(--border); border-radius:8px; padding:12px;">
+          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
+            <div><span class="badge badge-blue">#${idx + 1}</span> <span class="badge gform-badge">${q.QuestionType}</span></div>
+            <button type="button" class="btn btn-danger btn-sm" onclick="removeGformPreviewItem(${idx})"><i class="fa-solid fa-trash"></i></button>
+          </div>
+          <div style="font-size:13px; font-weight:500;">${escapeHtml(q.QuestionText)}</div>
+          ${q.QuestionImageURL ? `<img src="${escapeHtml(q.QuestionImageURL)}" style="max-height:90px; border-radius:6px; margin-top:6px;">` : ''}
+          ${q.QuestionType === 'PG' ? `
+            <div style="margin-top:8px; display:flex; align-items:center; gap:8px;">
+              <span style="font-size:12px; font-weight:700;">Kunci:</span>
+              <select class="form-control" style="width:auto; padding:4px 10px; font-size:12px;" onchange="updateGformPgKey(${idx}, this.value)">
+                ${q.Options.map(o => `<option value="${o.OptionLabel}" ${o.IsCorrect ? 'selected' : ''}>${o.OptionLabel}. ${escapeHtml(o.OptionText.substring(0, 40))}</option>`).join('')}
+              </select>
+            </div>` : ''}
+        </div>
+      `).join('');
+
+      showToast(`Berhasil menarik ${parsed.length} soal dari Google Form!`, 'success');
+    } catch (err) {
+      showToast(err.message || 'Gagal memproses struktur Google Form.', 'error');
+    }
+  }
+})();
+</script>
 </body>
 </html>
