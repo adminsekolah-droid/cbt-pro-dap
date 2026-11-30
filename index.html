@@ -5480,5 +5480,229 @@
   }
 })();
 </script>
+<!-- =====================================================================
+     PLUGIN TAMBAHAN (NON-DESTRUCTIVE):
+     MENAMBAH (EKSPOR) & MENARIK (IMPOR) SOAL GOOGLE FORM DUA ARAH
+     ===================================================================== -->
+<script>
+(function initGoogleFormTwoWayPlugin() {
+  window.addEventListener('DOMContentLoaded', () => {
+    injectGoogleFormMenuButtons();
+  });
+
+  function injectGoogleFormMenuButtons() {
+    // 1. Tambahkan tombol "Tambah ke Google Form" di header Tab Editor & Daftar Soal
+    const qHeaderBtns = document.querySelector('#tabQuestions .page-header > div:last-child');
+    if (qHeaderBtns) {
+      const btnExportGf = document.createElement('button');
+      btnExportGf.type = 'button';
+      btnExportGf.className = 'btn btn-outline';
+      btnExportGf.style.borderColor = '#16a34a';
+      btnExportGf.style.color = '#15803d';
+      btnExportGf.innerHTML = '<i class="fa-solid fa-file-export"></i> Tambah ke Google Form';
+      btnExportGf.onclick = openExportToGoogleFormModal;
+      qHeaderBtns.insertBefore(btnExportGf, qHeaderBtns.firstChild);
+    }
+
+    // 2. Tambahkan tombol "Integrasi Google Form" di header Tab Bank Soal
+    const bankHeader = document.querySelector('#tabBanks .page-header');
+    if (bankHeader) {
+      const wrap = document.createElement('div');
+      wrap.style.display = 'flex';
+      wrap.style.gap = '10px';
+      wrap.style.flexWrap = 'wrap';
+
+      const existingCreateBtn = bankHeader.querySelector('button');
+      if (existingCreateBtn) {
+        bankHeader.insertBefore(wrap, existingCreateBtn);
+
+        const btnPull = document.createElement('button');
+        btnPull.type = 'button';
+        btnPull.className = 'btn btn-outline';
+        btnPull.style.borderColor = '#9333ea';
+        btnPull.style.color = '#7e22ce';
+        btnPull.innerHTML = '<i class="fa-solid fa-cloud-arrow-down"></i> Tarik Soal Google Form';
+        btnPull.onclick = () => {
+          if (typeof openGoogleFormImportModal === 'function') openGoogleFormImportModal();
+        };
+
+        const btnPush = document.createElement('button');
+        btnPush.type = 'button';
+        btnPush.className = 'btn btn-outline';
+        btnPush.style.borderColor = '#16a34a';
+        btnPush.style.color = '#15803d';
+        btnPush.innerHTML = '<i class="fa-solid fa-cloud-arrow-up"></i> Tambah Soal ke Google Form';
+        btnPush.onclick = openExportToGoogleFormModal;
+
+        wrap.appendChild(btnPull);
+        wrap.appendChild(btnPush);
+        wrap.appendChild(existingCreateBtn);
+      }
+    }
+  }
+
+  /* =====================================================================
+     MODUL TAMBAH / KIRIM SOAL DARI BANK SOAL KE GOOGLE FORM
+     (Otomatis membuat Google Form Kuis lengkap dengan Kunci & Bobot)
+     ===================================================================== */
+  window.openExportToGoogleFormModal = function() {
+    if (!STATE.master.banks || STATE.master.banks.length === 0) {
+      showToast('Belum ada Bank Soal yang tersedia.', 'warning');
+      return;
+    }
+
+    const bankOpts = STATE.master.banks.map(b =>
+      `<option value="${b.BankID}">${escapeHtml(b.BankTitle)} (${escapeHtml(b.SubjectName)} - ${b.QuestionCount || 0} Soal)</option>`
+    ).join('');
+
+    const body = `
+      <div style="background:#f0fdf4; border:1px solid #bbf7d0; padding:12px 14px; border-radius:8px; margin-bottom:16px; font-size:12.5px; color:#166534;">
+        <strong><i class="fa-brands fa-google"></i> Tambah Soal Bank CBT Pro ke Google Form:</strong><br>
+        Pilih Bank Soal di bawah untuk menghasilkan <strong>Skrip Pembuat Google Form Otomatis</strong> (lengkap dengan jenis soal PG, PGK, Benar/Salah, Menjodohkan, Essay, Kunci Jawaban, dan Poin) atau salin draf soal siap tempel.
+      </div>
+
+      <div class="form-grid">
+        <div class="form-group">
+          <label>1. Pilih Bank Soal Sumber *</label>
+          <select id="expGfBankSelect" class="form-control" onchange="prepareGoogleFormExportPayload()">
+            ${bankOpts}
+          </select>
+        </div>
+        <div class="form-group">
+          <label>2. Judul Google Form Baru *</label>
+          <input type="text" id="expGfFormTitle" class="form-control" placeholder="Contoh: Ulangan Harian IPA Kelas VII">
+        </div>
+      </div>
+
+      <div id="expGfSummaryBox" style="padding:10px 14px; background:#f8fafc; border:1px solid var(--border); border-radius:8px; margin-bottom:14px; font-size:13px;">
+        Memuat butir soal...
+      </div>
+
+      <div class="form-group">
+        <label style="display:flex; justify-content:space-between; align-items:center;">
+          <span>3. Kode Otomatis Google Apps Script (Membuat Google Form Kuis 1-Klik)</span>
+          <button type="button" class="btn btn-primary btn-sm" onclick="copyGoogleFormBuilderScript()">
+            <i class="fa-regular fa-copy"></i> Salin Kode &amp; Buka script.new
+          </button>
+        </label>
+        <textarea id="expGfAppsScriptOutput" class="form-control" rows="9" readonly style="font-family:monospace; font-size:11.5px; background:#0f172a; color:#e2e8f0;"></textarea>
+        <small style="color:var(--text-muted); display:block; margin-top:6px; line-height:1.5;">
+          <strong>Cara Menggunakan:</strong> Klik <em>"Salin Kode &amp; Buka script.new"</em> &rarr; Tempel (Ctrl+V) di editor Google Apps Script &rarr; Klik <strong>Jalankan (Run)</strong> &rarr; Tautan Google Form yang sudah berisi seluruh soal &amp; kunci jawaban akan muncul di Log Eksekusi.
+        </small>
+      </div>
+    `;
+
+    const footer = `
+      <button type="button" class="btn btn-outline" onclick="closeUniversalModal()">Tutup</button>
+      <button type="button" class="btn btn-success" onclick="copyGoogleFormBuilderScript()">
+        <i class="fa-solid fa-up-right-from-square"></i> Salin Skrip &amp; Buat Google Form Sekarang
+      </button>
+    `;
+
+    openUniversalModal('<i class="fa-solid fa-cloud-arrow-up" style="color:#16a34a;"></i> Tambah Soal CBT Pro ke Google Form', body, footer, true);
+    prepareGoogleFormExportPayload();
+  };
+
+  window.prepareGoogleFormExportPayload = async function() {
+    const bankId = document.getElementById('expGfBankSelect').value;
+    const bankObj = STATE.master.banks.find(b => String(b.BankID) === String(bankId));
+    const titleInput = document.getElementById('expGfFormTitle');
+    if (bankObj && titleInput && !titleInput.dataset.edited) {
+      titleInput.value = bankObj.BankTitle + ' - ' + bankObj.SubjectName;
+    }
+
+    const res = await callBackend('getQuestionsByFilter', [STATE.token, { BankID: bankId }], null);
+    const questions = (res && res.questions) ? res.questions : [];
+    const summaryEl = document.getElementById('expGfSummaryBox');
+    const scriptEl = document.getElementById('expGfAppsScriptOutput');
+
+    if (questions.length === 0) {
+      summaryEl.innerHTML = '<span style="color:var(--danger); font-weight:700;">Bank soal ini masih kosong (0 butir soal).</span>';
+      scriptEl.value = '// Bank soal kosong. Tambahkan soal terlebih dahulu.';
+      return;
+    }
+
+    summaryEl.innerHTML = `Siap menambahkan <strong>${questions.length} butir soal</strong> dari bank <strong>${escapeHtml(bankObj ? bankObj.BankTitle : '')}</strong> ke Google Form.`;
+
+    const formTitle = (titleInput.value || 'Kuis CBT Pro').replace(/"/g, '\\"');
+    const cleanQuestions = questions.map(q => ({
+      type: q.QuestionType,
+      text: String(q.QuestionText || '').replace(/<[^>]+>/g, ''),
+      weight: Math.max(1, Math.round(Number(q.Weight) || 1)),
+      discussion: String(q.Discussion || ''),
+      options: (q.Options || []).map(o => ({
+        label: o.OptionLabel,
+        text: String(o.OptionText || '').replace(/<[^>]+>/g, ''),
+        pair: String(o.PairText || ''),
+        isCorrect: String(o.IsCorrect).toUpperCase() === 'TRUE' || o.IsCorrect === true
+      }))
+    }));
+
+    const scriptCode = `function buatGoogleFormDariCBTPro() {
+  var form = FormApp.create("${formTitle}");
+  form.setIsQuiz(true);
+  form.setDescription("Dibuat otomatis dari sistem DAP CBT PRO");
+  form.addTextItem().setTitle("Nama Lengkap Siswa").setRequired(true);
+  form.addTextItem().setTitle("NIS / Kelas").setRequired(true);
+
+  var soalList = ${JSON.stringify(cleanQuestions, null, 2)};
+
+  soalList.forEach(function(q, idx) {
+    var title = (idx + 1) + ". " + q.text;
+    if (q.type === "PG") {
+      var item = form.addMultipleChoiceItem();
+      item.setTitle(title).setPoints(q.weight).setRequired(true);
+      var choices = q.options.map(function(o) {
+        return item.createChoice(o.text, o.isCorrect);
+      });
+      if (choices.length > 0) item.setChoices(choices);
+    } else if (q.type === "PGK") {
+      var cb = form.addCheckboxItem();
+      cb.setTitle(title).setPoints(q.weight).setRequired(true);
+      var cbChoices = q.options.map(function(o) {
+        return cb.createChoice(o.text, o.isCorrect);
+      });
+      if (cbChoices.length > 0) cb.setChoices(cbChoices);
+    } else if (q.type === "BENAR_SALAH") {
+      var gridBS = form.addGridItem();
+      gridBS.setTitle(title)
+        .setRows(q.options.map(function(o) { return o.text; }))
+        .setColumns(["BENAR", "SALAH"]);
+    } else if (q.type === "MENJODOHKAN") {
+      var gridMatch = form.addGridItem();
+      gridMatch.setTitle(title)
+        .setRows(q.options.map(function(o) { return o.text; }))
+        .setColumns(q.options.map(function(o) { return o.pair; }));
+    } else {
+      form.addParagraphTextItem().setTitle(title).setPoints(q.weight);
+    }
+  });
+
+  Logger.log("BERHASIL! Link Edit Form: " + form.getEditUrl());
+  Logger.log("Link Siswa (Responden): " + form.getPublishedUrl());
+}`;
+
+    scriptEl.value = scriptCode;
+  };
+
+  window.copyGoogleFormBuilderScript = async function() {
+    const scriptEl = document.getElementById('expGfAppsScriptOutput');
+    if (!scriptEl || !scriptEl.value || scriptEl.value.startsWith('//')) {
+      showToast('Pilih Bank Soal yang memiliki minimal 1 soal terlebih dahulu.', 'warning');
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(scriptEl.value);
+      showToast('Kode Google Form berhasil disalin! Membuka Google Apps Script...', 'success');
+      window.open('https://script.new', '_blank', 'noopener');
+    } catch (e) {
+      scriptEl.select();
+      document.execCommand('copy');
+      showToast('Kode disalin! Silakan buka script.new dan tempel kode.', 'success');
+      window.open('https://script.new', '_blank', 'noopener');
+    }
+  };
+})();
+</script>
 </body>
 </html>
