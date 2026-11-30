@@ -5129,472 +5129,355 @@
   </script>
 <!-- =====================================================================
      PLUGIN TAMBAHAN (NON-DESTRUCTIVE):
-     1. INTEGRASI IMPOR SOAL DARI GOOGLE FORM
-     2. CETAK KARTU PESERTA & DAFTAR HADIR FORMAT F4 (215mm x 330mm)
+     3. ANTI CURANG TERINTEGRASI KAMERA + POP-UP IZIN + ALASAN PELANGGARAN
      ===================================================================== -->
 <style>
-  /* Penyesuaian Tata Letak Kartu Peserta agar optimal di Kertas F4 (215mm x 330mm) */
-  .print-card-grid.paper-f4 {
-    grid-template-columns: repeat(2, 1fr);
-    gap: 10px;
+  /* Widget Mini Kamera Pengawas di Ruang Ujian Siswa */
+  .proctor-cam-widget {
+    position: fixed;
+    bottom: 18px;
+    left: 18px;
+    width: 190px;
+    background: #0f172a;
+    color: #fff;
+    border-radius: 12px;
+    overflow: hidden;
+    box-shadow: 0 10px 25px rgba(15, 23, 42, 0.35);
+    border: 2px solid #22c55e;
+    z-index: 4500;
+    transition: border-color 0.25s;
   }
-  .print-card-grid.paper-f4 .exam-card-item {
-    padding: 10px 12px;
+  .proctor-cam-widget.alert-state {
+    border-color: #ef4444;
+    animation: pulseCamAlert 1s infinite;
+  }
+  @keyframes pulseCamAlert {
+    0%, 100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.65); }
+    50% { box-shadow: 0 0 0 8px rgba(239, 68, 68, 0); }
+  }
+  .proctor-cam-header {
+    padding: 5px 10px;
     font-size: 11px;
+    font-weight: 700;
+    background: rgba(15, 23, 42, 0.92);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
   }
-  .gform-badge {
-    background: #f3e8ff;
-    color: #6b21a8;
-    border: 1px solid #d8b4fe;
+  .proctor-cam-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: #22c55e;
+    display: inline-block;
+    margin-right: 5px;
+  }
+  .proctor-cam-widget.alert-state .proctor-cam-dot {
+    background: #ef4444;
+  }
+  .proctor-cam-video {
+    width: 100%;
+    height: 125px;
+    object-fit: cover;
+    display: block;
+    transform: scaleX(-1);
+    background: #000;
+  }
+  .proctor-cam-status {
+    padding: 4px 8px;
+    font-size: 10.5px;
+    text-align: center;
+    background: #1e293b;
+    color: #e2e8f0;
   }
 </style>
 
+<!-- Container Widget Kamera Pengawas (Hanya Muncul Saat Siswa Ujian) -->
+<div id="proctorCamWidget" class="proctor-cam-widget hidden">
+  <div class="proctor-cam-header">
+    <span><span class="proctor-cam-dot"></span>PENGAWAS KAMERA</span>
+    <span id="proctorFaceCountBadge" style="color:#86efac;">Aktif</span>
+  </div>
+  <video id="proctorCamVideo" class="proctor-cam-video" autoplay playsinline muted></video>
+  <div id="proctorCamStatusText" class="proctor-cam-status">Memantau peserta...</div>
+</div>
+
 <script>
-(function initCbtProExtensions() {
-  // Jalankan setelah seluruh DOM & fungsi bawaan index.html selesai dimuat
-  window.addEventListener('DOMContentLoaded', () => {
-    injectGoogleFormIntegrationUI();
-    injectF4PrintPaperSelector();
-  });
-
-  /* =====================================================================
-     FITUR 1: INTEGRASI SOAL DARI GOOGLE FORM
-     ===================================================================== */
-  function injectGoogleFormIntegrationUI() {
-    // 1. Tambahkan tombol "Impor Google Form" di header Tab Editor & Daftar Soal
-    const qHeaderBtns = document.querySelector('#tabQuestions .page-header > div:last-child');
-    if (qHeaderBtns) {
-      const btnGform1 = document.createElement('button');
-      btnGform1.type = 'button';
-      btnGform1.className = 'btn btn-outline';
-      btnGform1.style.borderColor = '#9333ea';
-      btnGform1.style.color = '#7e22ce';
-      btnGform1.innerHTML = '<i class="fa-brands fa-google"></i> Impor Google Form';
-      btnGform1.onclick = openGoogleFormImportModal;
-      qHeaderBtns.insertBefore(btnGform1, qHeaderBtns.firstChild);
-    }
-
-    // 2. Tambahkan tombol "Impor Google Form" di header Tab Dashboard
-    const dashHeaderBtns = document.querySelector('#tabDashboard .page-header > div:last-child');
-    if (dashHeaderBtns) {
-      const btnGform2 = document.createElement('button');
-      btnGform2.type = 'button';
-      btnGform2.className = 'btn btn-outline';
-      btnGform2.style.borderColor = '#9333ea';
-      btnGform2.style.color = '#7e22ce';
-      btnGform2.innerHTML = '<i class="fa-brands fa-google"></i> Tarik Soal Google Form';
-      btnGform2.onclick = openGoogleFormImportModal;
-      dashHeaderBtns.insertBefore(btnGform2, dashHeaderBtns.firstChild);
-    }
-  }
-
-  window.openGoogleFormImportModal = function() {
-    if (!STATE.master.banks || STATE.master.banks.length === 0) {
-      showToast('Buat Bank Soal terlebih dahulu sebelum mengimpor soal dari Google Form.', 'warning');
-      switchTeacherTab('tabBanks');
-      return;
-    }
-
-    const bankOpts = STATE.master.banks.map(b =>
-      `<option value="${b.BankID}">${escapeHtml(b.BankTitle)} (${escapeHtml(b.SubjectName)} - Kls ${escapeHtml(b.ClassLevel)})</option>`
-    ).join('');
-
-    const body = `
-      <div style="background:#faf5ff; border:1px solid #e9d5ff; padding:12px 14px; border-radius:8px; margin-bottom:16px; font-size:12.5px; color:#581c87;">
-        <strong><i class="fa-brands fa-google"></i> Integrasi Soal Google Form ke CBT Pro:</strong><br>
-        Tarik butir soal (Pilihan Ganda, Kotak Centang/PGK, Skala/Benar-Salah, serta Isian/Essay beserta gambar) langsung dari tautan Google Form Anda ke dalam Bank Soal CBT Pro.
-      </div>
-
-      <div class="form-grid">
-        <div class="form-group">
-          <label>1. Pilih Bank Soal Tujuan *</label>
-          <select id="gfTargetBankSelect" class="form-control">${bankOpts}</select>
-        </div>
-        <div class="form-group">
-          <label>2. Bobot Default Per Soal</label>
-          <input type="number" id="gfDefaultWeight" class="form-control" value="2" min="0.5" step="0.5">
-        </div>
-      </div>
-
-      <div class="form-group">
-        <label>3. Masukkan URL / Tautan Google Form (Publik / Responden) *</label>
-        <div style="display:flex; gap:8px;">
-          <input type="url" id="gfUrlInput" class="form-control" placeholder="https://docs.google.com/forms/d/e/1FAIpQLSc.../viewform">
-          <button type="button" class="btn btn-primary" style="background:#7e22ce; white-space:nowrap;" onclick="fetchAndParseGoogleForm()">
-            <i class="fa-solid fa-cloud-arrow-down"></i> Tarik Soal
-          </button>
-        </div>
-        <small style="color:var(--text-muted); display:block; margin-top:4px;">
-          * Pastikan pengaturan Google Form tidak dibatasi hanya untuk organisasi tertentu agar struktur soal dapat dibaca otomatis.
-        </small>
-      </div>
-
-      <div id="gfPreviewContainer" class="hidden" style="margin-top:16px;">
-        <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:10px; padding-bottom:8px; border-bottom:1px solid var(--border);">
-          <strong id="gfPreviewTitle" style="color:var(--primary-dark);">Hasil Ekstraksi Soal Google Form</strong>
-          <span class="badge gform-badge" id="gfPreviewCount">0 Soal Ditemukan</span>
-        </div>
-        <div style="font-size:12px; color:#b45309; background:#fef3c7; padding:8px 12px; border-radius:6px; margin-bottom:10px;">
-          <i class="fa-solid fa-key"></i> <strong>Penting:</strong> Google Form menyembunyikan kunci jawaban dari halaman publik demi keamanan. Silakan tentukan/periksa <strong>Kunci Jawaban</strong> pada kolom di bawah sebelum menyimpan ke Bank Soal.
-        </div>
-        <div id="gfQuestionsList" style="max-height:320px; overflow-y:auto; display:flex; flex-direction:column; gap:10px;"></div>
-      </div>
-    `;
-
-    const footer = `
-      <button type="button" class="btn btn-outline" onclick="closeUniversalModal()">Tutup</button>
-      <button type="button" id="btnSaveGformQuestions" class="btn btn-success hidden" onclick="commitGoogleFormQuestions()">
-        <i class="fa-solid fa-floppy-disk"></i> Simpan Semua Soal ke Bank Soal
-      </button>
-    `;
-
-    window._parsedGoogleFormQuestions = [];
-    openUniversalModal('<i class="fa-brands fa-google" style="color:#7e22ce;"></i> Impor Soal Terintegrasi Google Form', body, footer, true);
+(function initCameraAntiCheatModule() {
+  const CAM_STATE = {
+    stream: null,
+    monitorTimer: null,
+    lastViolationAt: 0,
+    noFaceStreak: 0,
+    darkFrameStreak: 0,
+    faceDetector: null,
+    canvas: document.createElement('canvas'),
+    prevFrameData: null
   };
 
-  window.fetchAndParseGoogleForm = async function() {
-    const rawUrl = (document.getElementById('gfUrlInput').value || '').trim();
-    if (!rawUrl || !rawUrl.includes('docs.google.com/forms')) {
-      showToast('Masukkan tautan Google Form yang valid (https://docs.google.com/forms/...).', 'warning');
-      return;
+  window.addEventListener('DOMContentLoaded', () => {
+    wrapExamLaunchWithCameraPermission();
+    wrapExamCleanupHooks();
+  });
+
+  /* 1. POP-UP IZIN KAMERA SEBELUM MEMULAI / MELANJUTKAN UJIAN */
+  function wrapExamLaunchWithCameraPermission() {
+    const origLaunch = window.launchExamSession;
+    if (typeof origLaunch !== 'function') return;
+
+    window.launchExamSession = async function(examId, examToken) {
+      const granted = await showCameraPermissionPopup();
+      if (!granted) return;
+
+      await origLaunch.apply(this, arguments);
+
+      // Pastikan ruang ujian terbuka sebelum memulai loop pengawasan kamera
+      const runnerEl = document.getElementById('examRunnerView');
+      if (runnerEl && !runnerEl.classList.contains('hidden')) {
+        startCameraProctoringLoop();
+      } else {
+        stopCameraProctoring();
+      }
+    };
+  }
+
+  function showCameraPermissionPopup() {
+    return new Promise((resolve) => {
+      const body = `
+        <div style="text-align:center; padding:8px 6px;">
+          <div style="width:64px; height:64px; border-radius:50%; background:#dbeafe; color:#1d4ed8; display:flex; align-items:center; justify-content:center; font-size:28px; margin:0 auto 14px;">
+            <i class="fa-solid fa-video"></i>
+          </div>
+          <h4 style="font-size:16px; font-weight:800; color:#0f172a; margin-bottom:8px;">
+            Izin Akses Kamera Pengawas Ujian
+          </h4>
+          <p style="font-size:13.5px; color:#475569; line-height:1.6; margin-bottom:14px;">
+            Sistem CBT Pro menggunakan kamera perangkat untuk menjaga kejujuran ujian. Kamera akan mendeteksi dan mencatat pelanggaran secara otomatis apabila:
+          </p>
+          <ul style="text-align:left; font-size:12.5px; color:#334155; background:#f8fafc; border:1px solid #e2e8f0; border-radius:8px; padding:12px 16px 12px 30px; line-height:1.7; margin-bottom:14px;">
+            <li>Kamera dimatikan, diblokir, atau lensa ditutup.</li>
+            <li>Peserta meninggalkan area kamera / wajah tidak terlihat.</li>
+            <li>Terdeteksi lebih dari 1 orang di depan layar ujian.</li>
+            <li>Berpindah tab atau keluar dari jendela ujian.</li>
+          </ul>
+          <div id="camPermissionErrorBox" class="hidden" style="background:#fee2e2; color:#b91c1c; padding:10px; border-radius:8px; font-size:12.5px; font-weight:600; margin-bottom:10px;"></div>
+        </div>
+      `;
+
+      const footer = `
+        <button type="button" class="btn btn-outline" id="btnCancelCamPerm">Batal</button>
+        <button type="button" class="btn btn-primary" id="btnAllowCamPerm">
+          <i class="fa-solid fa-camera"></i> Izinkan Kamera & Mulai Ujian
+        </button>
+      `;
+
+      openUniversalModal('Verifikasi Keamanan & Kamera Ujian', body, footer);
+
+      document.getElementById('btnCancelCamPerm').onclick = () => {
+        closeUniversalModal();
+        resolve(false);
+      };
+
+      document.getElementById('btnAllowCamPerm').onclick = async () => {
+        const errBox = document.getElementById('camPermissionErrorBox');
+        const btnAllow = document.getElementById('btnAllowCamPerm');
+        btnAllow.disabled = true;
+        btnAllow.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Meminta izin kamera...';
+
+        try {
+          if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+            throw new Error('Browser Anda tidak mendukung akses kamera. Gunakan Google Chrome atau Microsoft Edge terbaru.');
+          }
+          const stream = await navigator.mediaDevices.getUserMedia({
+            video: { width: { ideal: 320 }, height: { ideal: 240 }, facingMode: 'user' },
+            audio: false
+          });
+          CAM_STATE.stream = stream;
+          const videoEl = document.getElementById('proctorCamVideo');
+          videoEl.srcObject = stream;
+          await videoEl.play().catch(() => {});
+
+          closeUniversalModal();
+          resolve(true);
+        } catch (err) {
+          btnAllow.disabled = false;
+          btnAllow.innerHTML = '<i class="fa-solid fa-camera"></i> Coba Izinkan Kamera Lagi';
+          errBox.textContent = 'Akses kamera ditolak atau tidak tersedia (' + (err.message || 'Permission Denied') + '). Harap klik "Allow / Izinkan" pada pop-up browser Anda untuk mengikuti ujian.';
+          errBox.classList.remove('hidden');
+        }
+      };
+    });
+  }
+
+  /* 2. PEMANTAUAN KAMERA REAL-TIME & DETEKSI ALASAN PELANGGARAN */
+  function startCameraProctoringLoop() {
+    const widget = document.getElementById('proctorCamWidget');
+    const videoEl = document.getElementById('proctorCamVideo');
+    if (!widget || !CAM_STATE.stream) return;
+
+    widget.classList.remove('hidden');
+    widget.classList.remove('alert-state');
+    CAM_STATE.noFaceStreak = 0;
+    CAM_STATE.darkFrameStreak = 0;
+    CAM_STATE.prevFrameData = null;
+
+    if ('FaceDetector' in window) {
+      try {
+        CAM_STATE.faceDetector = new window.FaceDetector({ fastMode: true, maxDetectedFaces: 4 });
+      } catch (e) {
+        CAM_STATE.faceDetector = null;
+      }
     }
 
-    // Pastikan menggunakan endpoint /viewform
-    const viewUrl = rawUrl.replace(/\/edit(\?.*)?$/, '/viewform');
-    showLoading('Menghubungkan & membaca struktur soal dari Google Form...');
+    // Deteksi jika siswa mencabut kamera atau mematikan izin di tengah ujian
+    const videoTrack = CAM_STATE.stream.getVideoTracks()[0];
+    if (videoTrack) {
+      videoTrack.onended = () => {
+        reportCameraCheatViolation('KAMERA_DIMATIKAN_ATAU_TERPUTUS', 'Kamera dimatikan atau perangkat kamera terputus saat ujian berlangsung');
+      };
+    }
 
-    try {
-      // Gunakan CORS Proxy agar browser dapat membaca HTML halaman Google Form
-      const proxyUrl = 'https://api.allorigins.win/get?url=' + encodeURIComponent(viewUrl);
-      const resp = await fetch(proxyUrl);
-      if (!resp.ok) throw new Error('Gagal mengakses server Google Form.');
-      const json = await resp.json();
-      const htmlText = json.contents || '';
-
-      // Ekstrak payload internal Google Form: var FB_PUBLIC_LOAD_DATA_ = [...]
-      const match = htmlText.match(/var\s+FB_PUBLIC_LOAD_DATA_\s*=\s*(\[[\s\S]*?\]);\s*<\/script>/);
-      if (!match || !match[1]) {
-        throw new Error('Struktur soal tidak ditemukan. Pastikan Google Form bersifat publik (tidak terkunci login email institusi).');
-      }
-
-      const fbData = JSON.parse(match[1]);
-      const formTitle = (fbData[1] && fbData[1][8]) ? fbData[1][8] : 'Google Form';
-      const rawItems = (fbData[1] && Array.isArray(fbData[1][1])) ? fbData[1][1] : [];
-      const defaultWeight = parseFloat(document.getElementById('gfDefaultWeight').value) || 2;
-
-      const parsed = [];
-      rawItems.forEach((item) => {
-        if (!Array.isArray(item) || item.length < 5) return;
-        const qTitle = item[1] || '';
-        const qDesc = item[2] || '';
-        const qTypeCode = item[3]; // 0=Short, 1=Paragraph, 2=Multiple Choice, 3=Dropdown, 4=Checkboxes, 7=Grid
-        const subItems = item[4];
-
-        // Abaikan Section Header (8) atau Gambar/Video berdiri sendiri (6, 11)
-        if (!Array.isArray(subItems) || subItems.length === 0) return;
-
-        // Ekstrak gambar soal jika ada (item[6])
-        let qImgUrl = '';
-        if (Array.isArray(item[6]) && item[6][0]) {
-          qImgUrl = item[6][0];
-        }
-
-        const fullQuestionText = qDesc ? `${qTitle}\n${qDesc}` : qTitle;
-        const firstSub = subItems[0];
-        const rawChoices = Array.isArray(firstSub[1]) ? firstSub[1] : [];
-
-        // Mapping tipe pertanyaan Google Form ke tipe soal CBT Pro
-        if (qTypeCode === 2 || qTypeCode === 3) {
-          // Multiple Choice / Dropdown -> PG
-          const opts = rawChoices.map((ch, i) => ({
-            OptionLabel: String.fromCharCode(65 + i),
-            OptionText: String(ch[0] || ''),
-            OptionImageURL: (Array.isArray(ch[5]) && ch[5][0]) ? ch[5][0] : '',
-            PairText: '',
-            IsCorrect: i === 0 // Default A, bisa diubah guru di preview
-          }));
-          if (opts.length >= 2) {
-            parsed.push({
-              QuestionType: 'PG',
-              QuestionText: fullQuestionText,
-              QuestionImageURL: qImgUrl,
-              Weight: defaultWeight,
-              Difficulty: 'Sedang',
-              ScoringMode: 'PARTIAL',
-              Options: opts
-            });
-          }
-        } else if (qTypeCode === 4) {
-          // Checkboxes -> PGK (Pilihan Ganda Kompleks)
-          const opts = rawChoices.map((ch, i) => ({
-            OptionLabel: String.fromCharCode(65 + i),
-            OptionText: String(ch[0] || ''),
-            OptionImageURL: (Array.isArray(ch[5]) && ch[5][0]) ? ch[5][0] : '',
-            PairText: '',
-            IsCorrect: i === 0
-          }));
-          if (opts.length >= 2) {
-            parsed.push({
-              QuestionType: 'PGK',
-              QuestionText: fullQuestionText,
-              QuestionImageURL: qImgUrl,
-              Weight: defaultWeight,
-              Difficulty: 'Sedang',
-              ScoringMode: 'PARTIAL',
-              Options: opts
-            });
-          }
-        } else if (qTypeCode === 7 && subItems.length >= 1) {
-          // Multiple Choice Grid -> BENAR_SALAH atau MENJODOHKAN
-          const cols = rawChoices.map(c => String(c[0] || '').trim());
-          const isBS = cols.length === 2 && cols.some(c => /^benar$/i.test(c)) && cols.some(c => /^salah$/i.test(c));
-          const opts = subItems.map((rowSub, i) => ({
-            OptionLabel: String(i + 1),
-            OptionText: Array.isArray(rowSub[3]) ? String(rowSub[3][0] || '') : `Pernyataan ${i + 1}`,
-            OptionImageURL: '',
-            PairText: isBS ? 'BENAR' : (cols[0] || ''),
-            IsCorrect: true
-          }));
-          parsed.push({
-            QuestionType: isBS ? 'BENAR_SALAH' : 'MENJODOHKAN',
-            QuestionText: fullQuestionText,
-            QuestionImageURL: qImgUrl,
-            Weight: defaultWeight,
-            Difficulty: 'Sedang',
-            ScoringMode: 'PARTIAL',
-            Options: opts,
-            _gridCols: cols
-          });
-        } else if (qTypeCode === 0 || qTypeCode === 1) {
-          // Short Answer / Paragraph -> ESSAY
-          parsed.push({
-            QuestionType: 'ESSAY',
-            QuestionText: fullQuestionText,
-            QuestionImageURL: qImgUrl,
-            Weight: defaultWeight,
-            Difficulty: 'Sedang',
-            ScoringMode: 'PARTIAL',
-            Options: []
-          });
-        }
-      });
-
-      hideLoading();
-      if (parsed.length === 0) {
-        showToast('Tidak ada butir soal yang kompatibel ditemukan di Google Form ini.', 'warning');
+    if (CAM_STATE.monitorTimer) clearInterval(CAM_STATE.monitorTimer);
+    CAM_STATE.monitorTimer = setInterval(async () => {
+      if (!CAM_STATE.stream || document.getElementById('examRunnerView').classList.contains('hidden')) {
+        stopCameraProctoring();
         return;
       }
 
-      window._parsedGoogleFormQuestions = parsed;
-      document.getElementById('gfPreviewTitle').textContent = 'Form: ' + formTitle;
-      document.getElementById('gfPreviewCount').textContent = parsed.length + ' Soal Siap Diimpor';
-      document.getElementById('gfPreviewContainer').classList.remove('hidden');
-      document.getElementById('btnSaveGformQuestions').classList.remove('hidden');
-      renderGoogleFormPreviewList();
-      showToast(`Berhasil menarik ${parsed.length} soal dari Google Form!`, 'success');
-    } catch (err) {
-      hideLoading();
-      showToast(err.message || 'Gagal membaca Google Form.', 'error');
-    }
-  };
-
-  function renderGoogleFormPreviewList() {
-    const list = window._parsedGoogleFormQuestions || [];
-    const container = document.getElementById('gfQuestionsList');
-    container.innerHTML = list.map((q, idx) => {
-      let keySelectorHtml = '';
-      if (q.QuestionType === 'PG') {
-        keySelectorHtml = `
-          <div style="margin-top:8px; display:flex; align-items:center; gap:8px;">
-            <span style="font-size:12px; font-weight:700; color:var(--primary-dark);">Kunci Jawaban:</span>
-            <select class="form-control" style="width:auto; padding:4px 10px; font-size:12px;" onchange="updateGformPgKey(${idx}, this.value)">
-              ${q.Options.map(o => `<option value="${o.OptionLabel}" ${o.IsCorrect ? 'selected' : ''}>${o.OptionLabel}. ${escapeHtml(o.OptionText.substring(0, 40))}</option>`).join('')}
-            </select>
-          </div>`;
-      } else if (q.QuestionType === 'PGK') {
-        keySelectorHtml = `
-          <div style="margin-top:8px; display:flex; flex-wrap:wrap; align-items:center; gap:10px;">
-            <span style="font-size:12px; font-weight:700; color:var(--primary-dark);">Kunci PGK:</span>
-            ${q.Options.map((o, oIdx) => `
-              <label style="font-size:12px; display:inline-flex; align-items:center; gap:4px; cursor:pointer;">
-                <input type="checkbox" ${o.IsCorrect ? 'checked' : ''} onchange="toggleGformPgkKey(${idx}, ${oIdx}, this.checked)"> ${o.OptionLabel}
-              </label>
-            `).join('')}
-          </div>`;
-      } else if (q.QuestionType === 'BENAR_SALAH' || q.QuestionType === 'MENJODOHKAN') {
-        keySelectorHtml = `
-          <div style="margin-top:8px; display:flex; flex-direction:column; gap:4px;">
-            ${q.Options.map((o, oIdx) => `
-              <div style="font-size:12px; display:flex; align-items:center; gap:8px;">
-                <span>${o.OptionLabel}. ${escapeHtml(o.OptionText)} &rarr;</span>
-                ${q.QuestionType === 'BENAR_SALAH'
-                  ? `<select class="form-control" style="width:auto; padding:2px 8px; font-size:11.5px;" onchange="updateGformPairKey(${idx}, ${oIdx}, this.value)">
-                       <option value="BENAR" ${o.PairText === 'BENAR' ? 'selected' : ''}>BENAR</option>
-                       <option value="SALAH" ${o.PairText === 'SALAH' ? 'selected' : ''}>SALAH</option>
-                     </select>`
-                  : `<input type="text" class="form-control" style="width:180px; padding:2px 8px; font-size:11.5px;" value="${escapeHtml(o.PairText)}" onchange="updateGformPairKey(${idx}, ${oIdx}, this.value)">`
-                }
-              </div>
-            `).join('')}
-          </div>`;
-      } else {
-        keySelectorHtml = `<div style="margin-top:6px;"><span class="badge badge-yellow">Essay (Koreksi Manual Guru)</span></div>`;
+      const track = CAM_STATE.stream.getVideoTracks()[0];
+      if (!track || track.readyState !== 'live' || track.muted) {
+        reportCameraCheatViolation('KAMERA_DIBLOKIR', 'Aliran video kamera terhenti atau diblokir oleh peserta');
+        return;
       }
 
-      return `
-        <div style="background:#fff; border:1px solid var(--border); border-radius:8px; padding:12px;">
-          <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom:6px;">
-            <div>
-              <span class="badge badge-blue">#${idx + 1}</span>
-              <span class="badge gform-badge">${q.QuestionType}</span>
-            </div>
-            <button type="button" class="btn btn-danger btn-sm" onclick="removeGformPreviewItem(${idx})"><i class="fa-solid fa-trash"></i></button>
-          </div>
-          <div style="font-size:13px; font-weight:500;">${escapeHtml(q.QuestionText)}</div>
-          ${q.QuestionImageURL ? `<img src="${escapeHtml(q.QuestionImageURL)}" style="max-height:90px; border-radius:6px; margin-top:6px; border:1px solid var(--border);">` : ''}
-          ${keySelectorHtml}
-        </div>
-      `;
-    }).join('');
+      if (videoEl.readyState < 2) return;
+
+      // Analisis kecerahan frame untuk mendeteksi lensa kamera yang ditutup jari/lakban
+      const ctx = CAM_STATE.canvas.getContext('2d', { willReadFrequently: true });
+      CAM_STATE.canvas.width = 160;
+      CAM_STATE.canvas.height = 120;
+      ctx.drawImage(videoEl, 0, 0, 160, 120);
+      const imgData = ctx.getImageData(0, 0, 160, 120).data;
+
+      let totalLuma = 0;
+      for (let i = 0; i < imgData.length; i += 16) {
+        totalLuma += (0.299 * imgData[i] + 0.587 * imgData[i + 1] + 0.114 * imgData[i + 2]);
+      }
+      const avgLuma = totalLuma / (imgData.length / 16);
+
+      if (avgLuma < 14) {
+        CAM_STATE.darkFrameStreak++;
+        updateCamStatusUI('Lensa kamera gelap/tertutup!', true);
+        if (CAM_STATE.darkFrameStreak >= 2) {
+          CAM_STATE.darkFrameStreak = 0;
+          reportCameraCheatViolation('KAMERA_DITUTUP', 'Lensa kamera ditutup atau ruangan terlalu gelap sehingga peserta tidak terlihat');
+        }
+        return;
+      } else {
+        CAM_STATE.darkFrameStreak = 0;
+      }
+
+      // Deteksi jumlah wajah jika browser mendukung FaceDetector API
+      if (CAM_STATE.faceDetector) {
+        try {
+          const faces = await CAM_STATE.faceDetector.detect(videoEl);
+          if (faces.length === 0) {
+            CAM_STATE.noFaceStreak++;
+            updateCamStatusUI('Wajah tidak terdeteksi!', true);
+            if (CAM_STATE.noFaceStreak >= 2) {
+              CAM_STATE.noFaceStreak = 0;
+              reportCameraCheatViolation('WAJAH_TIDAK_TERDETEKSI', 'Peserta meninggalkan kursi atau wajah tidak terlihat di depan kamera');
+            }
+          } else if (faces.length > 1) {
+            CAM_STATE.noFaceStreak = 0;
+            updateCamStatusUI(`Terdeteksi ${faces.length} wajah!`, true);
+            reportCameraCheatViolation('TERDETEKSI_BANYAK_WAJAH', `Terdeteksi ${faces.length} orang/wajah sekaligus di depan kamera ujian`);
+          } else {
+            CAM_STATE.noFaceStreak = 0;
+            updateCamStatusUI('Wajah terverifikasi (1 orang)', false);
+          }
+        } catch (e) {
+          updateCamStatusUI('Kamera aktif memantau...', false);
+        }
+      } else {
+        updateCamStatusUI('Kamera aktif memantau...', false);
+      }
+    }, 3500);
   }
 
-  window.updateGformPgKey = function(qIdx, label) {
-    const q = window._parsedGoogleFormQuestions[qIdx];
-    if (!q) return;
-    q.Options.forEach(o => { o.IsCorrect = (o.OptionLabel === label); });
-  };
+  function updateCamStatusUI(text, isAlert) {
+    const widget = document.getElementById('proctorCamWidget');
+    const statusEl = document.getElementById('proctorCamStatusText');
+    const badgeEl = document.getElementById('proctorFaceCountBadge');
+    if (!widget || !statusEl) return;
 
-  window.toggleGformPgkKey = function(qIdx, oIdx, checked) {
-    const q = window._parsedGoogleFormQuestions[qIdx];
-    if (q && q.Options[oIdx]) q.Options[oIdx].IsCorrect = checked;
-  };
-
-  window.updateGformPairKey = function(qIdx, oIdx, val) {
-    const q = window._parsedGoogleFormQuestions[qIdx];
-    if (q && q.Options[oIdx]) {
-      q.Options[oIdx].PairText = val;
-      if (q.QuestionType === 'BENAR_SALAH') q.Options[oIdx].IsCorrect = (val === 'BENAR');
-    }
-  };
-
-  window.removeGformPreviewItem = function(idx) {
-    window._parsedGoogleFormQuestions.splice(idx, 1);
-    document.getElementById('gfPreviewCount').textContent = window._parsedGoogleFormQuestions.length + ' Soal Siap Diimpor';
-    renderGoogleFormPreviewList();
-  };
-
-  window.commitGoogleFormQuestions = async function() {
-    const bankId = document.getElementById('gfTargetBankSelect').value;
-    const questions = window._parsedGoogleFormQuestions || [];
-    if (!bankId || questions.length === 0) {
-      showToast('Tidak ada soal untuk disimpan.', 'warning');
-      return;
-    }
-
-    // Gunakan endpoint commitWordImportQuestions yang sudah tersedia di RPC Supabase
-    const res = await callBackend(
-      'commitWordImportQuestions',
-      [STATE.token, bankId, questions],
-      `Menyimpan ${questions.length} soal Google Form ke Bank Soal...`
-    );
-
-    if (res && res.success) {
-      showToast(`Sukses! ${res.savedCount || questions.length} soal dari Google Form berhasil ditambahkan ke Bank Soal.`, 'success');
-      closeUniversalModal();
-      refreshTeacherData();
-      openQuestionsOfBank(bankId);
+    statusEl.textContent = text;
+    if (isAlert) {
+      widget.classList.add('alert-state');
+      if (badgeEl) { badgeEl.textContent = 'Peringatan'; badgeEl.style.color = '#fca5a5'; }
     } else {
-      showToast((res && res.message) ? res.message : 'Gagal menyimpan soal Google Form.', 'error');
-    }
-  };
-
-  /* =====================================================================
-     FITUR 2: CETAK KARTU PESERTA & DAFTAR HADIR FORMAT F4 (215mm x 330mm)
-     ===================================================================== */
-  function injectF4PrintPaperSelector() {
-    const previewHeader = document.querySelector('#printPreviewWrapper .card-header');
-    if (!previewHeader) return;
-
-    const controlsWrap = document.createElement('div');
-    controlsWrap.style.display = 'flex';
-    controlsWrap.style.alignItems = 'center';
-    controlsWrap.style.gap = '10px';
-    controlsWrap.style.flexWrap = 'wrap';
-
-    controlsWrap.innerHTML = `
-      <label style="font-size:12.5px; font-weight:700; color:var(--primary-dark); display:flex; align-items:center; gap:6px;">
-        <i class="fa-solid fa-file-lines"></i> Ukuran Kertas:
-        <select id="printPaperSizeSelect" class="form-control" style="width:auto; padding:6px 10px; font-size:12.5px;" onchange="applyPrintPaperFormat(this.value)">
-          <option value="F4" selected>F4 / Folio (215 mm &times; 330 mm)</option>
-          <option value="A4">A4 Standar (210 mm &times; 297 mm)</option>
-        </select>
-      </label>
-    `;
-
-    const existingPrintBtn = previewHeader.querySelector('button');
-    if (existingPrintBtn) {
-      previewHeader.insertBefore(controlsWrap, existingPrintBtn);
-    } else {
-      previewHeader.appendChild(controlsWrap);
-    }
-
-    // Bungkus fungsi preview bawaan agar otomatis menerapkan format F4 saat dokumen dibuat
-    const origCardsFn = window.generateExamCardsPreview;
-    if (typeof origCardsFn === 'function') {
-      window.generateExamCardsPreview = function() {
-        origCardsFn.apply(this, arguments);
-        const sz = document.getElementById('printPaperSizeSelect')?.value || 'F4';
-        applyPrintPaperFormat(sz);
-      };
-    }
-
-    const origAttFn = window.generateAttendanceSheetPreview;
-    if (typeof origAttFn === 'function') {
-      window.generateAttendanceSheetPreview = function() {
-        origAttFn.apply(this, arguments);
-        const sz = document.getElementById('printPaperSizeSelect')?.value || 'F4';
-        applyPrintPaperFormat(sz);
-      };
+      widget.classList.remove('alert-state');
+      if (badgeEl) { badgeEl.textContent = 'Aktif'; badgeEl.style.color = '#86efac'; }
     }
   }
 
-  window.applyPrintPaperFormat = function(sizeCode) {
-    let styleEl = document.getElementById('dynamicPaperSizeStyle');
-    if (!styleEl) {
-      styleEl = document.createElement('style');
-      styleEl.id = 'dynamicPaperSizeStyle';
-      document.head.appendChild(styleEl);
+  /* 3. KIRIM LOG KECURANGAN BESERTA ALASAN PELANGGARAN KE SERVER & MONITORING GURU */
+  function reportCameraCheatViolation(violationCode, reasonDetail) {
+    if (!STATE.examRunner || !STATE.examRunner.participantId) return;
+    const now = Date.now();
+    // Cooldown 8 detik per pelanggaran kamera agar tidak spam database
+    if (now - CAM_STATE.lastViolationAt < 8000) return;
+    CAM_STATE.lastViolationAt = now;
+
+    const fullViolationReason = `${violationCode} (${reasonDetail})`;
+
+    // Gunakan fungsi pelaporan kecurangan bawaan agar counter & badge peringatan tetap sinkron
+    if (typeof handleExamCheatEvent === 'function') {
+      handleExamCheatEvent(fullViolationReason);
+    } else {
+      callBackend('recordCheatViolation', [STATE.token, {
+        examId: STATE.examRunner.exam.ExamID,
+        participantId: STATE.examRunner.participantId,
+        violationType: fullViolationReason,
+        count: 1
+      }], null).catch(() => {});
+    }
+  }
+
+  /* 4. HENTIKAN KAMERA OTOMATIS SAAT UJIAN SELESAI ATAU LOGOUT */
+  function stopCameraProctoring() {
+    if (CAM_STATE.monitorTimer) {
+      clearInterval(CAM_STATE.monitorTimer);
+      CAM_STATE.monitorTimer = null;
+    }
+    if (CAM_STATE.stream) {
+      CAM_STATE.stream.getTracks().forEach(track => track.stop());
+      CAM_STATE.stream = null;
+    }
+    const widget = document.getElementById('proctorCamWidget');
+    if (widget) widget.classList.add('hidden');
+  }
+
+  function wrapExamCleanupHooks() {
+    const origLogout = window.handleLogout;
+    if (typeof origLogout === 'function') {
+      window.handleLogout = async function() {
+        stopCameraProctoring();
+        return await origLogout.apply(this, arguments);
+      };
     }
 
-    const cardGrid = document.querySelector('#printArea .print-card-grid');
-    if (sizeCode === 'F4') {
-      // Ukuran resmi F4 / Folio Indonesia: 215mm x 330mm
-      styleEl.textContent = `
-        @media print {
-          @page {
-            size: 215mm 330mm;
-            margin: 12mm 14mm;
-          }
-          body.printing-custom-area #printArea {
-            width: 100%;
-            max-width: 187mm;
-            margin: 0 auto;
-          }
+    // Pantau perubahan tampilan saat ujian selesai dikumpulkan
+    const runnerView = document.getElementById('examRunnerView');
+    if (runnerView && 'MutationObserver' in window) {
+      const obs = new MutationObserver(() => {
+        if (runnerView.classList.contains('hidden')) {
+          stopCameraProctoring();
         }
-      `;
-      if (cardGrid) cardGrid.classList.add('paper-f4');
-    } else {
-      styleEl.textContent = `
-        @media print {
-          @page {
-            size: A4 portrait;
-            margin: 12mm 14mm;
-          }
-        }
-      `;
-      if (cardGrid) cardGrid.classList.remove('paper-f4');
+      });
+      obs.observe(runnerView, { attributes: true, attributeFilter: ['class'] });
     }
-  };
+  }
 })();
 </script>
 </body>
