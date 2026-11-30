@@ -6233,5 +6233,113 @@
   };
 })();
 </script>
+  <script>
+(function initStrictThreeStrikesSuspendOnly() {
+  const MAX_CHEAT_VIOLATIONS = 3;
+  let _isEnforcingAutoLogout = false;
+
+  function getStoredCheatCount(participantId) {
+    if (!participantId) return 0;
+    return parseInt(localStorage.getItem('CBT_CHEAT_CNT_' + participantId) || '0', 10) || 0;
+  }
+
+  function setStoredCheatCount(participantId, count) {
+    if (!participantId) return;
+    localStorage.setItem('CBT_CHEAT_CNT_' + participantId, String(count));
+  }
+
+  function updateCheatBadgeUI(count) {
+    const badge = document.getElementById('cheatWarningBadge');
+    const countEl = document.getElementById('cheatBadgeCount');
+    if (badge && countEl) {
+      countEl.textContent = `${count} / ${MAX_CHEAT_VIOLATIONS}`;
+      badge.classList.remove('hidden');
+      if (count >= MAX_CHEAT_VIOLATIONS - 1) {
+        badge.style.background = '#fee2e2';
+        badge.style.color = '#991b1b';
+      }
+    }
+  }
+
+  // Pulihkan jumlah pelanggaran sebelumnya saat peserta melanjutkan ujian
+  const origLaunchExamSession = window.launchExamSession;
+  if (typeof origLaunchExamSession === 'function') {
+    window.launchExamSession = async function(examId, examToken) {
+      _isEnforcingAutoLogout = false;
+      await origLaunchExamSession.apply(this, arguments);
+
+      if (STATE.examRunner && STATE.examRunner.participantId) {
+        const pid = STATE.examRunner.participantId;
+        _cheatCount = getStoredCheatCount(pid);
+        if (_cheatCount > 0) {
+          updateCheatBadgeUI(_cheatCount);
+        }
+      }
+    };
+  }
+
+  window.handleExamCheatEvent = async function(reason) {
+    if (!_cheatListenerActive || !STATE.examRunner || !STATE.examRunner.participantId) return;
+    if (_isEnforcingAutoLogout) return;
+
+    const now = Date.now();
+    if (now - _lastCheatTimestamp < 1500) return;
+    _lastCheatTimestamp = now;
+
+    const pid = STATE.examRunner.participantId;
+    const examId = STATE.examRunner.exam ? STATE.examRunner.exam.ExamID : '';
+
+    _cheatCount = Math.max(_cheatCount, getStoredCheatCount(pid)) + 1;
+    setStoredCheatCount(pid, _cheatCount);
+    updateCheatBadgeUI(_cheatCount);
+
+    const isFinalStrike = _cheatCount >= MAX_CHEAT_VIOLATIONS;
+    const formattedReason = isFinalStrike
+      ? `${reason} [BATAS_3X_TERLAMPAUI_AUTO_LOGOUT]`
+      : reason;
+
+    // 1. Simpan riwayat pelanggaran ke database
+    const recordPromise = callBackend('recordCheatViolation', [STATE.token, {
+      examId: examId,
+      participantId: pid,
+      violationType: formattedReason,
+      count: _cheatCount
+    }], null).catch(() => {});
+
+    // 2. Jika sudah 3x pelanggaran: LOGOUT SAJA (TANPA SUBMIT) agar masih bisa lanjut
+    if (isFinalStrike) {
+      _isEnforcingAutoLogout = true;
+      _cheatListenerActive = false;
+
+      if (STATE.examRunner.timerInterval) {
+        clearInterval(STATE.examRunner.timerInterval);
+        STATE.examRunner.timerInterval = null;
+      }
+
+      // Reset hitungan lokal agar jika diizinkan lanjut, siswa punya kesempatan peringatan baru (atau hapus baris di bawah jika 1x pelanggaran lagi langsung logout)
+      localStorage.removeItem('CBT_CHEAT_CNT_' + pid);
+
+      showToast(
+        `PELANGGARAN KE-${_cheatCount} (${MAX_CHEAT_VIOLATIONS}/${MAX_CHEAT_VIOLATIONS})! Sesi Anda dikeluarkan otomatis. Silakan login kembali untuk melanjutkan ujian.`,
+        'error'
+      );
+
+      await recordPromise;
+
+      // Langsung logout (status ujian tetap IN_PROGRESS & jawaban tersimpan aman)
+      if (typeof handleLogout === 'function') {
+        await handleLogout();
+      }
+      return;
+    }
+
+    const sisa = MAX_CHEAT_VIOLATIONS - _cheatCount;
+    showToast(
+      `PERINGATAN KECURANGAN (${_cheatCount}/${MAX_CHEAT_VIOLATIONS}): Terdeteksi ${reason.replace(/_/g, ' ')}! Sisa toleransi: ${sisa}x lagi sebelum Anda dikeluarkan otomatis.`,
+      'error'
+    );
+  };
+})();
+</script>
 </body>
 </html>
