@@ -5542,7 +5542,7 @@
 
     const isFinalStrike = _cheatCount >= MAX_CHEAT_VIOLATIONS;
     const formattedReason = isFinalStrike
-      ? `${reason} [BATAS_3X_TERLAMPAUI_AUTO_LOGOUT]`
+      ? `${reason} [BATAS_1X_TERLAMPAUI_AUTO_LOGOUT]`
       : reason;
 
     // 1. Simpan riwayat pelanggaran ke database
@@ -5553,7 +5553,7 @@
       count: _cheatCount
     }], null).catch(() => {});
 
-    // 2. Jika sudah 3x pelanggaran: LOGOUT SAJA (TANPA SUBMIT) agar masih bisa lanjut
+    // 2. Jika sudah 1x pelanggaran: LOGOUT SAJA (TANPA SUBMIT) agar masih bisa lanjut
     if (isFinalStrike) {
       _isEnforcingAutoLogout = true;
       _cheatListenerActive = false;
